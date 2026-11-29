@@ -213,6 +213,9 @@ def ensure_admin(conn: sqlite3.Connection, email: str, password: str) -> int:
     自托管实例一旦暴露端口，配错的 ADMIN_EMAIL 配上猜不到的密码等于把人锁在门外，
     而随机密码又只写进日志/无处可见。所以**必须显式给出密码**，否则直接报错，
     引导失败可见、可修，不给任何后门。
+
+    口令**轮换**也算一次改密：`PAPERSHELF_ADMIN_PASSWORD` 换了再启动，该账号的既有会话
+    全部作废（与自助重置、管理员重置同一条规矩）；口令没变的重启则会话照旧（#39）。
     """
     if not password or len(password) < PASSWORD_MIN_LEN:
         raise ValueError(
@@ -221,11 +224,22 @@ def ensure_admin(conn: sqlite3.Connection, email: str, password: str) -> int:
         )
     existing = user_by_email(conn, email)
     if existing:
+        # 口令**没变**就既不重写哈希、也不踢会话：`ensure_admin` 每次启动都跑，而
+        # "部署一次/重启一次"不是"改了口令"—— 一律删会话等于每次重启把所有人（含管理员
+        # 自己）踢下线，而重启恰恰是这台机器上最常发生的事。
+        # 反过来，口令**换了**必须踢：环境变量正是"口令本身泄漏了"时操作者会改的那一处，
+        # 留着旧 cookie 就是"以为封了号、实际还能用 `SESSION_DAYS` 天"（#39）。
+        #
+        # 判据只能是"存着的哈希认不认这个口令"：`hash_password` 每次生成新盐，同一口令
+        # 两次写进去的字符串并不相同 ⇒ 拿新旧哈希相比分不出"没变"与"换了"。
+        rotated = not verify_password(existing["password_hash"] or "", password)
         with tx(conn):
-            conn.execute(
-                "UPDATE users SET is_admin=1, status='active', password_hash=? WHERE id=?",
-                (hash_password(password), existing["id"]),
-            )
+            conn.execute("UPDATE users SET is_admin=1, status='active' WHERE id=?",
+                         (existing["id"],))
+            if rotated:
+                # 写哈希 + `DELETE FROM sessions` 落在**同一次** `tx` 里：`db.tx` 不可重入，
+                # 所以用不带事务的内核（与管理员改口令的 `patch_user` 同一写法）。
+                apply_password(conn, int(existing["id"]), password)
         return int(existing["id"])
     return create_user(conn, email=email, password=password,
                        display_name="管理员", status_="active", is_admin=True)
