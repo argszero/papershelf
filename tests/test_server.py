@@ -331,6 +331,91 @@ def test_admin_bootstrap_requires_explicit_password(settings):
         conn.close()
 
 
+def test_admin_bootstrap_keeps_sessions_when_the_password_did_not_change(client, settings):
+    """#39：`ensure_admin` **每次启动**都跑，而"重启一次"不是"改了口令" —— 不许拿它踢人。
+
+    判据两条，缺一不可：
+    ① 库里的哈希**逐字节没动** —— 口令没变就不该重写；重写一次就是换一次盐，而这正是
+       "没变"与"换了"从此分不出来的原因（同一口令两次写进去的字符串并不相同）；
+    ② 旧 token 仍然代表这个人 —— 走 ``GET /api/auth/me`` 这条真实依赖链，而不是只数
+       ``sessions`` 的行数（行数说得出的只是"没删"，说不出"这条 cookie 还进得来"）。
+    """
+    from papershelf.server.db import connect
+    from papershelf.server.security import ensure_admin
+
+    conn = connect(settings)
+    try:
+        uid = ensure_admin(conn, "admin@pku.edu.cn", "adminpass123")
+    finally:
+        conn.close()
+    assert client.post("/api/auth/login",
+                       json={"email": "admin@pku.edu.cn",
+                             "password": "adminpass123"}).status_code == 200
+    token = client.cookies.get("papershelf_session")
+    assert token
+
+    conn = connect(settings)
+    try:
+        before = conn.execute("SELECT password_hash FROM users WHERE id=?", (uid,)).fetchone()[0]
+        assert ensure_admin(conn, "admin@pku.edu.cn", "adminpass123") == uid
+        after = conn.execute("SELECT password_hash FROM users WHERE id=?", (uid,)).fetchone()[0]
+    finally:
+        conn.close()
+
+    assert after == before, "口令没变，哈希却被重写了（每次启动换一次盐）"
+    assert client.get("/api/auth/me",
+                      cookies={"papershelf_session": token}).status_code == 200, \
+        "口令没变的重启把会话踢掉了"
+
+
+def test_admin_bootstrap_signs_out_sessions_when_the_password_rotated(client, settings, make_user):
+    """#39：换掉 `PAPERSHELF_ADMIN_PASSWORD` 再启动 = 一次改密，旧口令开的会话必须当场作废。
+
+    环境变量是"口令本身泄漏了"时操作者会改的那一处，所以它恰恰是最不能豁免的一条路径：
+    留着旧 cookie 等于以为封了号、实际还能用 ``SESSION_DAYS`` 天（30 天）。
+
+    判据四条，缺一不可：
+    ① 旧 token 进不来；② 旧口令也登不进来（否则"会话没了"可能只是口令压根没写）；
+    ③ 新口令真的生效；④ 只踢这个账号 —— 别人的会话照旧（防"一律清空"式的过度修复）。
+    """
+    from papershelf.server.db import connect
+    from papershelf.server.security import ensure_admin
+
+    conn = connect(settings)
+    try:
+        assert ensure_admin(conn, "admin@pku.edu.cn", "adminpass123") > 0
+    finally:
+        conn.close()
+    assert client.post("/api/auth/login",
+                       json={"email": "admin@pku.edu.cn",
+                             "password": "adminpass123"}).status_code == 200
+    old_token = client.cookies.get("papershelf_session")
+    assert old_token
+
+    # 另开一个 cookie jar 当"别人的浏览器"，免得登录时把上面那条会话顶掉
+    other = client.__class__(client.app_ref)
+    other_email, other_pw = make_user("u@tsinghua.edu.cn")
+    assert other.post("/api/auth/login",
+                      json={"email": other_email, "password": other_pw}).status_code == 200
+
+    conn = connect(settings)
+    try:
+        assert ensure_admin(conn, "admin@pku.edu.cn", "rotatedpass456") > 0
+    finally:
+        conn.close()
+
+    assert client.get("/api/auth/me",
+                      cookies={"papershelf_session": old_token}).status_code == 401, \
+        "换了口令，旧会话照样能用"
+    assert client.post("/api/auth/login",
+                       json={"email": "admin@pku.edu.cn",
+                             "password": "adminpass123"}).status_code == 401
+    assert client.post("/api/auth/login",
+                       json={"email": "admin@pku.edu.cn",
+                             "password": "rotatedpass456"}).status_code == 200
+    assert other.get("/api/auth/me").status_code == 200, "踢会话踢到了别人身上"
+
+
 def test_last_admin_cannot_be_disabled(client, make_user):
     """㉑：禁用/降级最后一名管理员会让实例失去管理入口。"""
     email, pw = make_user("admin@pku.edu.cn", is_admin=True)
