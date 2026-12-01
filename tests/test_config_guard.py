@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,11 +53,17 @@ def _field_names(source: str) -> set[str]:
 
 
 def _src_sources() -> list[Path]:
-    """仓库里会被打进镜像的源码（排除 `.emrg` 运行时与构建产物）。"""
+    """仓库里会被打进镜像的源码（排除仓库自己的 `.emrg` 运行时与构建产物）。
+
+    ⚠️ `.emrg` 只按**仓库根之下的相对路径**排（`relative_to(ROOT)`）。原先按绝对路径判
+    （`".emrg" not in p.parts`），排掉的是**任何祖先目录**叫 `.emrg` —— 检出放在这种路径里
+    （例如 `.emrg/sessions/<id>/papershelf-dev`）时这里返回 0 个文件，下一个测试就会在
+    一个文件都没读的情况下断言「`Settings` 的字段全是死配置」。
+    """
     out: list[Path] = []
     for pat in ("src/**/*.py", "web/src/**/*.ts", "web/src/**/*.tsx"):
         out.extend(ROOT.glob(pat))
-    return [p for p in out if p.is_file() and ".emrg" not in p.parts]
+    return [p for p in out if p.is_file() and ".emrg" not in p.relative_to(ROOT).parts]
 
 
 def test_every_settings_field_is_consumed_by_the_code():
@@ -126,4 +133,23 @@ def test_proofread_token_budget_is_actually_wired():
     )
     pf = (ROOT / "src/papershelf/pipeline/proofread.py").read_text(encoding="utf-8")
     assert "self.token_budget" in pf, "①c agent 内部不再比对预算"
+
+
+def test_src_sources_survives_an_emrg_ancestor(tmp_path, monkeypatch):
+    """`.emrg` 只在**仓库根之下**算运行时目录；检出自己放在 `.emrg` 路径里不算。
+
+    ⚠️ 回归用例：判据原先是 `".emrg" not in p.parts`，而 `p.parts` 是**绝对路径**，于是
+    祖先目录叫 `.emrg` 就把全部源码排掉 —— `_src_sources()` 返回 0 个文件，
+    `test_every_settings_field_is_consumed_by_the_code` 在一个字都没读的情况下报
+    「`Settings` 的字段全是死配置」。反过来，根之下的 `.emrg` 仍然要排（这条是本意）。
+    """
+    root = tmp_path / ".emrg" / "sessions" / "s" / "repo"   # 整棵检出都在这条 `.emrg` 底下
+    (root / "src" / "papershelf").mkdir(parents=True)
+    (root / "src" / "papershelf" / "kept.py").write_text("consumed = settings.x\n", encoding="utf-8")
+    runtime = root / "src" / ".emrg" / "cache"                # 仓库自己的运行时目录：仍要排掉
+    runtime.mkdir(parents=True)
+    (runtime / "dropped.py").write_text("consumed = settings.y\n", encoding="utf-8")
+
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", root)
+    assert {p.name for p in _src_sources()} == {"kept.py"}
 
