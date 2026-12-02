@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -22,6 +22,43 @@ from ..security import current_user, get_conn, require_plan
 router = APIRouter(prefix="/api", tags=["shares"])
 
 
+def _expiry_at(value: Any) -> datetime | None:
+    """把库里存的时间读成一个**带时区的时刻**；读不出来 → `None`。
+
+    为什么不直接 `datetime.fromisoformat()` 就完事：这一列的**形状**不由本项目决定。
+    所有写入端（`expires_in()`、启动迁移）写的都是带 `+00:00` 的 UTC，但库会被备份、
+    恢复、手工修（`docs/install.md` 把那个 SQLite 文件本身当备份单位），于是三种形状
+    都会出现：带偏移的、没带偏移的、根本不是时间的。
+
+    没有偏移的按 **UTC** 解释 —— 与本项目所有写入端同一个时钟，而不是按服务器本地
+    时区。`fromisoformat()` 对非字符串抛 `TypeError`，这里与 `ValueError` 一起接住
+    （姊妹函数 `security.code_cooldown_left` 正是这么写的）。
+    """
+    if value is None:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+
+
+def _expired(expires_at: Any) -> bool:
+    """这一行的有效期是否已过 —— `state` 与匿名访问读的是**同一个**判据。
+
+    三支，方向都是保守的：
+      * `None` = 没有到期时间（旧库语义；启动迁移会把它们收敛成 24 小时）；
+      * 读得出 → 与现在比；
+      * 读不出（空串、`'not-a-date'`、被 TEXT 亲和性存成文本的数字）→ **算过期**：
+        猜"大概没事"就是给一条本该失效的链接续命。原先这一支走的是**字符串比较**，
+        `'not-a-date'` 恰好排在今天之后 ⇒ 判成「即将到期」，而且匿名访客照读。
+    """
+    if expires_at is None:
+        return False
+    exp = _expiry_at(expires_at)
+    return exp is None or exp <= datetime.now(timezone.utc)
+
+
 def resolve_share(conn: sqlite3.Connection, token: str) -> dict[str, Any]:
     """校验分享令牌：存在、未撤销、未过期。"""
     row = conn.execute("SELECT * FROM shares WHERE token=?", (token,)).fetchone()
@@ -30,7 +67,7 @@ def resolve_share(conn: sqlite3.Connection, token: str) -> dict[str, Any]:
     share = dict(row)
     if share["revoked_at"]:
         raise HTTPException(status.HTTP_410_GONE, "分享链接已撤销")
-    if share["expires_at"] and share["expires_at"] < utcnow():
+    if _expired(share["expires_at"]):
         raise HTTPException(status.HTTP_410_GONE, "分享链接已过期")
     return share
 
@@ -51,6 +88,9 @@ def _share_row(row: sqlite3.Row, settings: Settings) -> dict[str, Any]:
     加了 `state` 与 `seconds_left` 两个**服务端算好的**字段：倒计时是这份数据里
     唯一会随时间变的东西，各页面各算一遍迟早会有一处忘了算（分享页/管理页/新建结果
     三处都要显示）。服务端给一份统一的剩余秒数，前端只负责每秒递减。
+
+    `state` 与 `seconds_left` 现在同读 `_expired` / `_expiry_at`：这两个字段原先一个
+    比字符串、一个做减法，对同一行能给出互相矛盾的答案（"即将到期" + "还剩 0 秒"）。
     """
     share = dict(row)
     share["url"] = f"{settings.base_url}/share/{share['token']}"
@@ -58,7 +98,7 @@ def _share_row(row: sqlite3.Row, settings: Settings) -> dict[str, Any]:
     now = utcnow()
     if share.get("revoked_at"):
         share["state"] = "revoked"
-    elif exp and exp < now:
+    elif _expired(exp):
         share["state"] = "expired"
     else:
         share["state"] = "active"
@@ -71,15 +111,17 @@ def _share_row(row: sqlite3.Row, settings: Settings) -> dict[str, Any]:
     return share
 
 
-def _seconds_left(expires_at: str | None, now: str) -> int:
-    """剩余秒数；无法解析/无到期时间 → 0（当作已过期，失败方向是**更保守**）。"""
-    if not expires_at:
+def _seconds_left(expires_at: Any, now: Any) -> int:
+    """剩余秒数；读不出/无到期时间 → 0（当作已过期，失败方向是**更保守**）。
+
+    两边的解析都走 `_expiry_at`：naive 值原先在这里减出 `TypeError`（`utcnow()` 永远
+    带偏移），而 `except ValueError` 接不住它 —— `_share_row` 在列表表达式里**逐行**
+    调用本函数，于是一行坏数据把整个 `GET /api/shares` 打成 500。
+    """
+    exp, current = _expiry_at(expires_at), _expiry_at(now)
+    if exp is None or current is None:
         return 0
-    try:
-        return max(0, int((datetime.fromisoformat(expires_at) - datetime.fromisoformat(now))
-                          .total_seconds()))
-    except ValueError:
-        return 0
+    return max(0, int((exp - current).total_seconds()))
 
 
 @router.post("/plans/{plan_id}/shares", status_code=201)
