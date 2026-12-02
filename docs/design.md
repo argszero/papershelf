@@ -187,6 +187,8 @@ shares(
   plan_id    INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
   created_at TEXT NOT NULL,
   expires_at TEXT,                -- 有效期**上限 24 小时**（2026-09-11）；启动迁移会把 NULL 收敛
+                                  -- 列里的值解释不出时一律**按过期**（`routers/shares.py::_expired`）：
+                                  -- 库会被备份/恢复/手工修，猜"大概没事"就是给死链续命
   revoked_at TEXT                 -- 非空=已撤销（⑪）
 )
 ```
