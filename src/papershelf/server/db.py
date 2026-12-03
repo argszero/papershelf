@@ -76,6 +76,9 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 -- 邮箱验证码（⑭）：注册与忘记密码都靠它。**只存哈希**，明文只在发信时存在一次。
 -- `purpose` 区分用途（register | reset），两者互不通用。
+-- `created_at` / `expires_at` 两列一律经 `security._stored_time` 读：没有偏移的按 UTC，
+-- 读不出的按**过期**。形状不由本项目决定（库会被备份/恢复/手工修），只按写入时的
+-- 那一种格式去读，就会一行坏数据打成 500、或让一个码永不过期（#46）。
 CREATE TABLE IF NOT EXISTS verification_codes (
   email      TEXT NOT NULL,
   purpose    TEXT NOT NULL,                      -- register | reset

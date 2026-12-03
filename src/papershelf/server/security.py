@@ -136,18 +136,45 @@ def issue_code(conn: sqlite3.Connection, *, email: str, purpose: str, settings: 
     return code
 
 
+def _stored_time(value: Any) -> datetime | None:
+    """把这一列里存的时间读成一个**带时区的时刻**；读不出来 → `None`。
+
+    为什么不直接 `datetime.fromisoformat()` 就完事：这一列的**形状**不由本项目决定。
+    唯一写入端（`issue_code`）写的是带 `+00:00` 的 UTC，但库会被备份、恢复、手工修
+    （`docs/install.md` 把那个 SQLite 文件本身当备份单位），于是别的形状照样躺得进来。
+
+    没有偏移的按 **UTC** 解释 —— 与本项目所有写入端同一个时钟，而不是按服务器本地
+    时区。`fromisoformat()` 对非字符串抛 `TypeError`；更隐蔽的是它对
+    `'…T02:14:00'`（无偏移）**解得出一个 naive datetime**，所以只接住异常并不够 ——
+    拿那个值去减带偏移的 `now` 仍是 `TypeError`，而它在调用方是**冷却判断之前**，
+    于是一行坏数据把 `POST /api/auth/register/code` 打成 500（#46）。
+
+    姊妹实现：`routers/shares.py::_expiry_at`（#44 为 `shares.expires_at` 立的同一条线）。
+    """
+    if value is None:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+
+
 def code_cooldown_left(conn: sqlite3.Connection, *, email: str, purpose: str,
                        settings: Settings) -> int:
-    """同邮箱同用途的剩余冷却秒数（0 = 可以发）。"""
+    """同邮箱同用途的剩余冷却秒数（0 = 可以发）。
+
+    读不出的 `created_at` → 0：猜"大概刚发过"会让一个永远修不好的行把该邮箱的
+    发码权限**永久锁死**，而"可以发"最坏只是多发一封邮件。
+    """
     row = conn.execute(
         "SELECT created_at FROM verification_codes WHERE email=? AND purpose=?",
         (email.lower().strip(), purpose),
     ).fetchone()
     if row is None:
         return 0
-    try:
-        sent = datetime.fromisoformat(row["created_at"])
-    except (TypeError, ValueError):
+    sent = _stored_time(row["created_at"])
+    if sent is None:
         return 0
     elapsed = (datetime.now(timezone.utc) - sent).total_seconds()
     return max(0, int(settings.code_cooldown_seconds - elapsed))
@@ -166,7 +193,13 @@ def consume_code(conn: sqlite3.Connection, *, email: str, purpose: str, code: st
     ).fetchone()
     if row is None:
         return False
-    expired = row["expires_at"] <= utcnow()
+    # 过期与否与冷却同读 `_stored_time`。原先这一行是**字符串**比较
+    # （`<= utcnow()`）：对同样的形状恰好排得对，对别的形状答的是另一个问题 ——
+    # `'not-a-date'` 排在所有数字串之后 ⇒ 这个码**永不过期**，越过 10 分钟 TTL
+    # 一直能换账号；带空格的时刻排在同样内容带 `T` 的时刻之前 ⇒ 还有效的码被拒。
+    # 读不出就按过期（失败方向是保守的：一个年代不明的码不该被认）。
+    exp = _stored_time(row["expires_at"])
+    expired = exp is None or exp <= datetime.now(timezone.utc)
     ok = (not expired) and secrets.compare_digest(
         str(row["code_hash"]), _hash_code(email, purpose, (code or "").strip())
     )

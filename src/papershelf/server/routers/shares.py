@@ -32,7 +32,7 @@ def _expiry_at(value: Any) -> datetime | None:
 
     没有偏移的按 **UTC** 解释 —— 与本项目所有写入端同一个时钟，而不是按服务器本地
     时区。`fromisoformat()` 对非字符串抛 `TypeError`，这里与 `ValueError` 一起接住
-    （姊妹函数 `security.code_cooldown_left` 正是这么写的）。
+    （姊妹实现 `security._stored_time` 走同一条线，无偏移一样按 UTC —— #46）。
     """
     if value is None:
         return None
