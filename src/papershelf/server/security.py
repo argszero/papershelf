@@ -293,21 +293,49 @@ def end_session(conn: sqlite3.Connection, token: str) -> None:
         conn.execute("DELETE FROM sessions WHERE token=?", (token,))
 
 
+def _session_live(expires_at: Any) -> bool:
+    """这条会话还在有效期内吗？**读不出的过期时间 → 不算有效**。
+
+    与 `consume_code` 的过期判断同一条线（`_stored_time` 一处解析、无偏移按 UTC），
+    方向也一致：读不出就按过期。会话是认证凭据，一个年代不明的 `expires_at` 不该
+    继续放行 —— 这一支原先恰好相反，是全仓唯一 fail-open 的过期判断（#48）。
+
+    `expires_at IS NULL` 按"不过期"处理，保持原先那支 SQL 的语义。DDL 里它是
+    `NOT NULL`，真正的写入端 `start_session` 也总会写一个值，所以这条分支不可达；
+    留着只是别让一次修法顺手改动一处与本缺陷无关的行为。
+    """
+    if expires_at is None:
+        return True
+    stored = _stored_time(expires_at)
+    if stored is None:
+        return False
+    return stored > datetime.now(timezone.utc)
+
+
 def session_row(conn: sqlite3.Connection, token: str | None) -> dict[str, Any] | None:
     """会话行本身（含冒充目标）。过期、或**登录者**已不是 active 的一律当作没有。
 
     判 `status` 用的是 `s.user_id`（真正登录的人）而不是冒充目标：管理员被停用时
     整条会话必须立刻失效，不能因为"目标是 active"就继续用下去。
+
+    过期与否**不能**交给 SQL 的字符串比较：`s.expires_at > utcnow()` 只在本项目自己
+    写的那一种形状（`isoformat(timespec="seconds")`，带 `+00:00`）下逐字符序恰好等于
+    时间序。换成别的偏移就成了另一个问题 —— `+08:00` 的墙钟数字比同一瞬间的 UTC 大
+    八小时，一条**已经过去**的会话照样判有效；换成不是时间的文本更糟 —— `'n'`/`'z'`
+    排在所有数字之后 ⇒ 那条会话**永不过期**（#48）。这一列的形状不由本项目决定
+    （`docs/install.md` §5 把 SQLite 文件本身当备份单位），所以改取出行、按绝对时刻比。
     """
     if not token:
         return None
     row = conn.execute(
         """SELECT s.token, s.user_id, s.expires_at, s.act_as_user_id, s.act_as_at, u.status
            FROM sessions s JOIN users u ON u.id = s.user_id
-           WHERE s.token=? AND (s.expires_at IS NULL OR s.expires_at > ?)""",
-        (token, utcnow()),
+           WHERE s.token=?""",
+        (token,),
     ).fetchone()
     if row is None or row["status"] != "active":
+        return None
+    if not _session_live(row["expires_at"]):
         return None
     return dict(row)
 
