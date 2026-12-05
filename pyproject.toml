@@ -10,6 +10,11 @@ dependencies = [
     "pillow>=10.0",
     # 服务端（决策⑨：Python 单体 FastAPI + SQLite）
     "fastapi>=0.115",
+    # fastapi 0.165.1 用三个位置参数调 opentelemetry._logs.get_logger（telemetry 用），
+    # 而 opentelemetry-api 1.46.0 把 name 之后的参数改成 keyword-only ⇒ 每次建 app 都抛
+    # TypeError（main CI run 47393568697：125 failed / 86 errors）。1.46.1 已改回，
+    # 所以只排除坏的那一版；下限定在 fastapi 自己声明的 >=1.44.0。
+    "opentelemetry-api>=1.44.0,!=1.46.0",
     "uvicorn[standard]>=0.30",
     "jinja2>=3.1",
     "python-multipart>=0.0.9",   # 文件上传（⑱ PDF 上传）
