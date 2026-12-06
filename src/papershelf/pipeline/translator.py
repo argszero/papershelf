@@ -337,12 +337,27 @@ class Translator:
 
     # ── prompt ────────────────────────────────────────────────────────────
     def _glossary_text(self) -> str:
+        """术语表段落：**渲染读得出的条目，读不出的跳过 —— 不抛**。
+
+        这一列是 JSON、写入口不止一个（计划设置的端点、`cli.py translate --glossary`
+        原样透传、库里已有的行），而提示词的两个必填位是 `en`/`zh`。原先这里是裸下标
+        `g['en']`/`g['zh']` ⇒ 一条缺键的条目让**这个计划每一条翻译路径**（正文/表格/文献条目）
+        都以 `KeyError` 失败，`conv_error` 里只留下 `KeyError: 'zh'`（#52）。
+        写入端的挡板是后加的，挡不住已经存进去的行 ⇒ 读这边按「读不出就按没有」处理，
+        与 `security._stored_time`/`shares._expiry_at` 同取向：一处解析、读不出不炸。
+        """
         if not self.glossary:
             return ""
-        lines = [
-            f"- {g['en']} → {g['zh']}" + (f"（{g['note']}）" if g.get("note") else "")
-            for g in self.glossary
-        ]
+        lines = []
+        for g in self.glossary:
+            if not isinstance(g, dict):
+                continue                      # 不是字典的条目渲染不了，跳过
+            en, zh = g.get("en"), g.get("zh")
+            if not en or not zh:
+                continue                      # 缺任一侧就没有「A → B」可写
+            lines.append(f"- {en} → {zh}" + (f"（{g.get('note')}）" if g.get("note") else ""))
+        if not lines:
+            return ""                         # 一条都读不出 ⇒ 当作没有术语表，不写空标题
         return "术语表（必须遵守）：\n" + "\n".join(lines) + "\n\n"
 
     # ── 跨块接缝（㊻）─────────────────────────────────────────────────────
