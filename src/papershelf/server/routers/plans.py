@@ -36,8 +36,19 @@ class PlanPatch(BaseModel):
     description: str | None = None
 
 
+# 术语表条目：`en`/`zh` 是**两个必填位** —— `Translator._glossary_text` 直接拿它们拼
+# `- {en} → {zh}`。原先这里收的是 `list[dict[str, Any]]`，只验「是个字典」：实测能存进
+# `[{"en": "a"}]` 与 `[{}]`（都回 200），而那个计划的下一次转换会以 `KeyError: 'zh'`
+# 失败、`conv_error` 里一个字都不提术语表（#52）。长度规则与 `PlanName` 同款
+# （`min_length=1` ⇒ 与兄弟字段一致地接受 `"   "`，这里不改那个口径）。
+class GlossaryEntry(BaseModel):
+    en: str = Field(min_length=1)
+    zh: str = Field(min_length=1)
+    note: str | None = None
+
+
 class GlossaryIn(BaseModel):
-    glossary: list[dict[str, Any]] = []      # [{en, zh, note}]（⑫ v1 只做术语表）
+    glossary: list[GlossaryEntry] = []       # [{en, zh, note}]（⑫ v1 只做术语表）
 
 
 @router.get("")
@@ -147,10 +158,13 @@ def get_settings_(plan_id: int, conn: sqlite3.Connection = Depends(get_conn),
 def patch_settings(plan_id: int, body: GlossaryIn, conn: sqlite3.Connection = Depends(get_conn),
                    user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
     require_plan(conn, plan_id, user)
+    # 落库与回显共用一个形状：`exclude_none=True` ⇒ 没填 `note` 的条目存成 `{en, zh}`
+    # （与前端 `GlossaryEntry.note?: string` 一致），不会多出一个 `"note": null`。
+    glossary = [e.model_dump(exclude_none=True) for e in body.glossary]
     with tx(conn):
         conn.execute(
             """INSERT INTO plan_settings (plan_id, glossary) VALUES (?,?)
                ON CONFLICT(plan_id) DO UPDATE SET glossary=excluded.glossary""",
-            (plan_id, dump_json(body.glossary)),
+            (plan_id, dump_json(glossary)),
         )
-    return {"glossary": body.glossary}
+    return {"glossary": glossary}
