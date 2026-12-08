@@ -46,7 +46,7 @@ from ..pipeline.parse import RefSpan, rebuild_ref_entries
 from ..pipeline.translator import Translator, title_span
 from ..pipeline.validate import expects_chinese
 from .db import tx
-from .repo import load_doc, write_doc
+from .repo import load_doc, plan_glossary, write_doc
 
 log = logging.getLogger("papershelf.refsfix")
 
@@ -131,9 +131,11 @@ def _count(blocks: list[Block]) -> dict[str, int]:
 
 
 def _make_translator(conn: sqlite3.Connection, paper_id: int) -> Translator | None:
-    """按**计划级术语表**（决策⑫）造一个翻译器 —— 与转换路径同源。"""
-    import json
+    """按**计划级术语表**（决策⑫）造一个翻译器 —— 与转换路径同源。
 
+    读法与转换 ③、计划设置接口同一处（`repo.plan_glossary`）：一格读不出的术语表
+    只意味着「这个计划没有术语表」，不该让「重建参考文献」「重建小字注区」整条失败（#54）。
+    """
     from ..pipeline.translator import LLMConfig
 
     row = conn.execute("SELECT plan_id FROM papers WHERE id=?", (paper_id,)).fetchone()
@@ -142,9 +144,7 @@ def _make_translator(conn: sqlite3.Connection, paper_id: int) -> Translator | No
     cfg = LLMConfig.from_env()
     if not cfg.api_key:
         return None
-    g = conn.execute("SELECT glossary FROM plan_settings WHERE plan_id=?",
-                     (row["plan_id"],)).fetchone()
-    return Translator(cfg, json.loads(g["glossary"]) if g and g["glossary"] else [])
+    return Translator(cfg, plan_glossary(conn, row["plan_id"]))
 
 
 # ── 批注搬家 ──────────────────────────────────────────────────────────────

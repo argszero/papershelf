@@ -12,8 +12,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
 from ..config import Settings, get_settings
-from ..db import dump_json, load_json, rows_to_list, tx, utcnow
-from ..repo import plan_public
+from ..db import dump_json, rows_to_list, tx, utcnow
+from ..repo import plan_glossary, plan_public
 from ..security import current_user, get_conn, require_plan
 
 router = APIRouter(prefix="/api/plans", tags=["plans"])
@@ -150,8 +150,7 @@ def delete_plan(plan_id: int, conn: sqlite3.Connection = Depends(get_conn),
 def get_settings_(plan_id: int, conn: sqlite3.Connection = Depends(get_conn),
                   user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
     require_plan(conn, plan_id, user)
-    row = conn.execute("SELECT * FROM plan_settings WHERE plan_id=?", (plan_id,)).fetchone()
-    return {"glossary": load_json(row["glossary"], []) if row else []}
+    return {"glossary": plan_glossary(conn, plan_id)}
 
 
 @router.patch("/{plan_id}/settings")

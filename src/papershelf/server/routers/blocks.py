@@ -25,7 +25,7 @@ from ...pipeline.validate import expects_chinese
 from .. import blockops
 from ..config import Settings, get_settings
 from ..db import load_json
-from ..repo import get_block, list_highlights, public_block
+from ..repo import get_block, list_highlights, plan_glossary, public_block
 from ..security import current_user, get_conn, require_paper
 
 router = APIRouter(prefix="/api/docs/{paper_id}", tags=["blocks"])
@@ -54,11 +54,6 @@ class BlockNew(BaseModel):
     zh: str = ""
     type: str | None = None
     level: int | None = None
-
-
-def _glossary(conn: sqlite3.Connection, plan_id: int) -> list[dict[str, Any]]:
-    row = conn.execute("SELECT glossary FROM plan_settings WHERE plan_id=?", (plan_id,)).fetchone()
-    return load_json(row["glossary"], []) if row else []
 
 
 @router.get("/blocks/{block_id}")
@@ -207,7 +202,7 @@ def retranslate_block(paper_id: int, block_id: str,
 
     cfg = LLMConfig(base_url=settings.llm_base_url, api_key=settings.llm_api_key,
                     model=settings.llm_model)
-    tr = Translator(cfg, _glossary(conn, paper["plan_id"]))
+    tr = Translator(cfg, plan_glossary(conn, paper["plan_id"]))
     texts = tr.translate_blocks(
         [target_block], only={block_id}, max_retry=1,
         log=lambda *a: None,

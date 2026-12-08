@@ -26,7 +26,7 @@ from ..pipeline.metadata import MetadataExtractor
 from ..pipeline.validate import Report, expects_chinese, validate
 from .config import get_settings
 from .db import dump_json, load_json, tx, utcnow
-from .repo import load_doc, save_doc
+from .repo import load_doc, plan_glossary, save_doc
 from .titlemeta import is_placeholder_title
 
 log = logging.getLogger("papershelf.converter")
@@ -725,10 +725,8 @@ def _run(conn: sqlite3.Connection, paper: dict, settings, fingerprint: str | Non
     log.info("②b 元数据抽取完成：title=%r / 用时 %.1fs",
              doc.meta.get("title_en") or doc.meta.get("title_zh"), time.monotonic() - t_mx)
 
-    # ── ③ 翻译（术语表来自计划设置，决策⑫）──
-    row = conn.execute("SELECT glossary FROM plan_settings WHERE plan_id=?",
-                       (paper["plan_id"],)).fetchone()
-    glossary = json.loads(row["glossary"]) if row and row["glossary"] else []
+    # ── ③ 翻译（术语表来自计划设置，决策⑫；读法与另外四处同一处，#54）──
+    glossary = plan_glossary(conn, paper["plan_id"])
     t_tr = time.monotonic()
     tr = Translator(cfg, glossary)
     texts = tr.translate_blocks(doc.blocks, log=lambda *a: log.info(*a))
