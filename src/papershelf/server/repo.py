@@ -110,6 +110,30 @@ def plan_stats(conn: sqlite3.Connection, plan_id: int) -> tuple[int, int]:
     return (row["total"] or 0, row["done"] or 0)
 
 
+def plan_glossary(conn: sqlite3.Connection, plan_id: int) -> list[Any]:
+    """计划级术语表（决策⑫）—— 这一列**只有一个读法**。
+
+    五个地方读 `plan_settings.glossary`：计划设置接口、单块重译、转换 ③、
+    「重建参考文献」与「重建小字注区」（后者经 `refsfix._make_translator`）。
+    原先其中三处是裸 `json.loads`：同一格里躺一段不是 JSON 的文字时它们抛
+    `JSONDecodeError`，另外两处则按「读不出 = 没有」答 `[]`（#54）。
+
+    转换那条尤其贵：③ 之前 ①c 校对、② 公式、②b 元数据都已经花过钱，而失败只把
+    `conv_error` 写成一句 JSON 报错，一个字不提术语表；同一个计划的设置页还答 200 加空表。
+
+    口径与 `security._stored_time`、`shares._expiry_at`、`db.load_json` 一致
+    （`Translator._glossary_text` 的注释也点名这两处）：读不出就是没有。
+    解析出来不是列表的同样按没有 —— 每个调用方要的都是「条目列表」；
+    **条目自己的形状归 `_glossary_text`**（#52），这里不替它筛。
+    """
+    row = conn.execute("SELECT glossary FROM plan_settings WHERE plan_id=?",
+                       (plan_id,)).fetchone()
+    if row is None:
+        return []
+    value = load_json(row["glossary"], [])
+    return value if isinstance(value, list) else []
+
+
 def doc_public(conn: sqlite3.Connection, paper_id: int,
                asset_prefix: str = "", html: bool = True) -> dict[str, Any] | None:
     """阅读器取数的形状：块级 JSON（决策⑳）+ 元信息 + 资产（+ 可选的服务端渲染 HTML）。
