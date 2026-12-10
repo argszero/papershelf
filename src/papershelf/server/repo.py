@@ -346,7 +346,10 @@ def insert_highlight(conn: sqlite3.Connection, paper_id: int, *, block_id: str, 
             # （同 `delete_highlight` 那条规矩）。只删不解绑的后果不是一句"悬空引用"：
             # rowid 会被回收，笔记回头就绑在**刚划的这条**上 —— 颜色圆点看着还在，
             # 点它跳到的却是划痕自己的区间，而不是笔记记下的那一段文字。
-            conn.execute("UPDATE notes SET hl_id=NULL WHERE hl_id=?", (r["id"],))
+            # 解绑只落在**同一篇**（`AND paper_id=?`）：笔记的 `hl_id` 只该指向本篇的划痕
+            # （`routers/notes.py::_require_own_highlight`），但改前落库的行可能指着别的篇。
+            conn.execute("UPDATE notes SET hl_id=NULL WHERE hl_id=? AND paper_id=?",
+                         (r["id"], paper_id))
             conn.execute("DELETE FROM highlights WHERE id=?", (r["id"],))
     cur = conn.execute(
         "INSERT INTO highlights (paper_id, block_id, lang, start, end, color, created_at)"
@@ -395,8 +398,15 @@ def delete_highlight(conn: sqlite3.Connection, hl_id: int) -> bool:
 
     笔记的锚点是它自己的 `(block_id, lang, start, end)`：划痕只是一个视觉上的兄弟。
     删划痕却把笔记一起删掉，等于"擦掉荧光笔 = 撕掉批注"，用户会认为是丢数据。
+
+    解绑**只落在同一篇**（`AND paper_id=?`）：正常路径下笔记的 `hl_id` 一定是本篇的划痕
+    （`routers/notes.py::_require_own_highlight`），但改前落库的行可能指着别的篇 ——
+    那个人擦掉自己的划痕，不该写到这一篇的笔记上。
     """
     with tx(conn):
-        conn.execute("UPDATE notes SET hl_id=NULL WHERE hl_id=?", (hl_id,))
+        row = conn.execute("SELECT paper_id FROM highlights WHERE id=?", (hl_id,)).fetchone()
+        if row is not None:
+            conn.execute("UPDATE notes SET hl_id=NULL WHERE hl_id=? AND paper_id=?",
+                         (hl_id, int(row["paper_id"])))
         cur = conn.execute("DELETE FROM highlights WHERE id=?", (hl_id,))
     return cur.rowcount > 0

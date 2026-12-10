@@ -58,6 +58,23 @@ def _is_range(body: NoteIn) -> bool:
             and body.start is not None and body.end is not None and body.end > body.start)
 
 
+def _require_own_highlight(conn: sqlite3.Connection, paper_id: int, hl_id: int | None) -> None:
+    """带 `hl_id` 来写笔记时，那道划痕必须就在**这篇**里。
+
+    与 `(lang, start, end)` 那种"算错了也照样存"的锚点（见 `NoteIn` 的注释）不同：
+    `hl_id` 是库里的一个**行 id**，它指的就是某一具体行，所以按 id 的规矩办 ——
+    `PATCH` / `DELETE /api/highlights/{id}` 都是先把 id 解析成 `paper_id` 再
+    `require_paper`，这里用的是同一个判据（`require_paper` 刚刚已经证明这篇是本用户的）。
+
+    **不存在**与**不是本篇的**回同一个 404：分开回就成了"这个 id 在不在库里"的预言机。
+    """
+    if hl_id is None:
+        return
+    row = conn.execute("SELECT paper_id FROM highlights WHERE id=?", (hl_id,)).fetchone()
+    if row is None or int(row["paper_id"]) != paper_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "划痕不存在")
+
+
 def _auto_color(body: NoteIn) -> str:
     if body.color is None:
         return DEFAULT_HL_COLOR
@@ -70,6 +87,7 @@ def _auto_color(body: NoteIn) -> str:
 def add_note(paper_id: int, body: NoteIn, conn: sqlite3.Connection = Depends(get_conn),
              user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
     require_paper(conn, paper_id, user)
+    _require_own_highlight(conn, paper_id, body.hl_id)
     color = _auto_color(body) if (body.hl_id is None and _is_range(body)) else DEFAULT_HL_COLOR
     with tx(conn):
         hl_id = body.hl_id
