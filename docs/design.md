@@ -282,6 +282,10 @@ GET    /api/papers/{id}/export?lang=zh|en|dual # 合成单文件 HTML（⑳）
 #   GET 的顺序 = **锚点在原文里的位置**（不是写入时间）：blocks.ord → 整段在前 → 字符位置 → 原文列在前
 #   无落点的（文献级笔记）排最后 —— 列表是顺着原文读的（宿主 2026-09-15）
 GET/POST        /api/papers/{id}/notes        # POST body 含 {content, block_id?, lang?, start?, end?, hl_id?, quote?}
+#   ⚠️ `hl_id` 必须是**这篇**的划痕（`routers/notes.py::_require_own_highlight`）。它与
+#      `(lang,start,end)` 不同：那对偏移是"算错了也照存"的锚点，而 `hl_id` 是库里的行 id，
+#      按 id 的规矩办（同 `PATCH`/`DELETE /api/highlights/{id}`）。**不存在**与**不是本篇的**
+#      回同一个 404，否则就是一个"这个 id 在不在库里"的预言机。
 PATCH/DELETE    /api/notes/{id}
 
 # 划痕（㉚ → ㉛ 改为任意字符区间）
@@ -293,6 +297,8 @@ DELETE /api/highlights/{hl_id}               # 擦掉（幂等：删不存在的
 #    锚点定义；前端只用它把 DOM 选区换算成数字，绝不自己生成坐标（㉛）。
 # ⚠️ 划痕消失的**两条路**都只把笔记的 hl_id 置 NULL（`repo.delete_highlight` 擦掉、
 #    `repo.insert_highlight` 被更宽的划痕整段盖住）—— 擦掉荧光笔 ≠ 撕掉批注。
+#    两条路都只解绑**同一篇**里指着它的笔记（`AND paper_id=?`）：改前落库的行可能指着
+#    别的篇，那个人擦掉自己的划痕不该写到这一篇的笔记上。
 
 # 分享（⑩⑪⑯；2026-09-12 分享管理）
 GET    /api/shares                           # **跨计划**列出本人全部分享（带 plan_name / label）
@@ -725,9 +731,9 @@ const S       = { get: p => activePlan().status[p.id], set: (id, v) => { activeP
   （发生在选区形成**之前**）天然躲开；前端是 `click` + **"选区还活着就认定这是拖选的尾巴"** 判据。
   这个缺陷在只发合成事件（`dispatchEvent` / `el.click()`）的测法下**测不出来** —— 真实序列
   `mouseup → click` 才是关键，验收必须走真实鼠标事件。
-- **点已有划痕 → 就地小菜单**：换笔 / 加笔记 / **擦掉**。擦掉只把笔记的 `hl_id` 置 NULL
-  （`repo.delete_highlight`）—— 擦掉荧光笔 ≠ 撕掉批注。划痕消失的另一条路是**被更宽的划痕整段盖住**
-  （`repo.insert_highlight` 的裁切支），那里同样只解绑：笔记自己的坐标一个字不动。
+- **点已有划痕 → 就地小菜单**：换笔 / 加笔记 / **擦掉**。擦掉只把**同一篇**里指着它的笔记
+  `hl_id` 置 NULL（`repo.delete_highlight`）—— 擦掉荧光笔 ≠ 撕掉批注。划痕消失的另一条路是
+  **被更宽的划痕整段盖住**（`repo.insert_highlight` 的裁切支），那里同样只解绑本篇：笔记自己的坐标一个字不动。
 - **笔记锚到区间**：表单顶行写「第 N 段（中文）· 第 a–b 字」（段号是**正文段**计数，不是块序号：
   块序号里混着标题/图表/公式，直接用会出现"第 137 段"这种对人不友好的数字）。
   卡片显示引用与**笔色圆点**（`.nc-hl.pen-<色>`，与色板共用一份颜色定义）。

@@ -199,7 +199,9 @@ def remap_block_anchors(conn: sqlite3.Connection, paper_id: int, block_id: str,
     for r in rows:
         span = mapper(old, new, int(r["start"]), int(r["end"]))
         if span is None:
-            conn.execute("UPDATE notes SET hl_id=NULL WHERE hl_id=?", (r["id"],))
+            # 解绑只落在**同一篇**（同 `repo.delete_highlight`）：改前落库的笔记可能指着别的篇。
+            conn.execute("UPDATE notes SET hl_id=NULL WHERE hl_id=? AND paper_id=?",
+                         (r["id"], paper_id))
             conn.execute("DELETE FROM highlights WHERE id=?", (r["id"],))
             dropped.append({"kind": "highlight", "id": r["id"],
                             "quote": old[int(r["start"]):int(r["end"])]})
@@ -444,7 +446,9 @@ def delete_block(conn: sqlite3.Connection, paper_id: int, block_id: str) -> dict
         hls = conn.execute("SELECT id FROM highlights WHERE paper_id=? AND block_id=?",
                            (paper_id, block_id)).fetchall()
         for r in hls:
-            conn.execute("UPDATE notes SET hl_id=NULL WHERE hl_id=?", (r["id"],))
+            # 解绑只落在**同一篇**（同 `repo.delete_highlight`）：改前落库的笔记可能指着别的篇。
+            conn.execute("UPDATE notes SET hl_id=NULL WHERE hl_id=? AND paper_id=?",
+                         (r["id"], paper_id))
         conn.execute("DELETE FROM highlights WHERE paper_id=? AND block_id=?", (paper_id, block_id))
         quotes: list[str] = []
         for n in notes:
