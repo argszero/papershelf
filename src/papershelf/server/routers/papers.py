@@ -241,7 +241,7 @@ def list_papers(
 @router.patch("/papers/{paper_id}")
 def patch_paper(paper_id: int, body: PaperPatch, conn: sqlite3.Connection = Depends(get_conn),
                 user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
-    require_paper(conn, paper_id, user)
+    paper = require_paper(conn, paper_id, user)
     # ⚠️ `body.x is not None` 分不清「没传这个字段」和「显式传 null 来清空」：
     #    编辑抽屉里把年份删空会发 `year: null`，旧逻辑静默忽略 → 界面上"保存成功但清不掉"。
     #    `model_fields_set` 才是"这次请求实际带了哪些字段"。
@@ -255,8 +255,19 @@ def patch_paper(paper_id: int, body: PaperPatch, conn: sqlite3.Connection = Depe
     # ⑲：用户一旦亲手填过标题，就把「占位值」标记撤掉 —— 从此自动抽取
     # （含「重跑转换」）都不得再覆盖它。反之不撤的话，用户填的标题会被下一次
     # 转换抽出来的真标题悄悄顶掉，等于白填。清空标题则视同仍是占位（没什么可保护的）。
-    if (body.title or "").strip():
-        sets.append("title_is_placeholder=0")
+    #
+    # ⚠️ 判据是「标题**变了**」，不是「这次请求里的标题非空」（2026-12-13 实测）：
+    #    元数据抽屉每次保存都发**整个对象**（`PaperMetaDrawer.tsx` 的 `title: title.trim()`），
+    #    所以"打开抽屉只改年份再保存"会把占位值原样送回来。按"非空即置 0"判，
+    #    这一下就把标记撤了 ⇒ 抽到的真标题再也写不进去（与 ⑲ 当年"12 篇全叫 original"同形）。
+    #    另：清空那一支原先**一个字都不写**，标记停在 0 ⇒ 这一篇永远补不上标题，
+    #    与上面"清空视同仍是占位"的口径正好相反。
+    if "title" in provided:
+        sent = (body.title or "").strip()
+        if not sent:
+            sets.append("title_is_placeholder=1")   # 清空 = 没什么可保护的，交还给抽取
+        elif sent != (paper.get("title") or "").strip():
+            sets.append("title_is_placeholder=0")   # 真的改了名 → 从此不许覆盖
     if body.tags is not None:
         sets.append("tags=?")
         args.append(dump_json(body.tags))
