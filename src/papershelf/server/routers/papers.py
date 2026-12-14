@@ -246,6 +246,22 @@ def patch_paper(paper_id: int, body: PaperPatch, conn: sqlite3.Connection = Depe
     #    编辑抽屉里把年份删空会发 `year: null`，旧逻辑静默忽略 → 界面上"保存成功但清不掉"。
     #    `model_fields_set` 才是"这次请求实际带了哪些字段"。
     provided = body.model_fields_set
+    # `year` 的范围校验（2026-12-13）：这条规则原先只落在机器那一侧
+    # （`pipeline/metadata.py::_as_year` → `1900..2100`，`docs/design.md:523-524` 写明理由：
+    # 「`papers.year` 是 INTEGER，喂字符串会静默变 0」「宁可不写，不能写错 —— 写进去的垃圾
+    # 会被『不覆盖用户值』的写回逻辑锁死」），手改这一侧原样入库。
+    # 前端确实发得出越界值：抽屉的输入框只挡非数字与超过 4 位
+    # （`PaperMetaDrawer.tsx:101` 的 `slice(0, 4)`），`0000` 打出来就是 `Number("0000") === 0`，
+    # 而 `year: y ? Number(y) : null` 会把 `1234`/`9999` 一并送出。
+    # 代价不是"看着别扭"：写回对非空字段**不覆盖**（「用户手填 > 自动抽取」）⇒ 手滑的 `0`
+    # 把这一篇的年份**永久**锁死，之后每次转换抽到的真年份都写不进去 ——
+    # 与 ⑲ 当年「生产 12 篇全叫 original」同一形状，只是换了一列。
+    # 形状跟同函数里已经有的两处一致（`status_` 取值、`progress` 0–100）：**400 + 一句中文**，
+    # 而不是 pydantic 的 422 —— 前端 `api.ts:34` 只把 `detail` 当字符串用，
+    # 422 的 `detail` 是数组，抽屉的报错横幅会显示 `[object Object]`。
+    # `None` 照旧合法：那是"这篇没有年份"，抽屉把空输入框发成 `null`。
+    if "year" in provided and body.year is not None and not 1900 <= body.year <= 2100:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "年份须在 1900-2100 之间")
     sets, args = [], []
     for field in ("title", "authors", "venue", "year"):
         if field not in provided:
