@@ -23,6 +23,25 @@ router = APIRouter(prefix="/api/plans", tags=["plans"])
 # 会收下 `POST /api/plans` 用 422 拒收的名称（空串、500 字），同一份数据两条路径两个标准。
 PlanName = Annotated[str, Field(min_length=1, max_length=200)]
 
+# 目标篇数的界，同样只写一处、创建与修改共用。原先这个界**只在浏览器里**
+# （`web/src/pages/Plans.tsx:213` 的输入框 `min={1}`），服务端一个界都没有 ——
+# 实测 `POST /api/plans {"goal": -5}` 与 `{"goal": 0}` 都 201 原样落库，而总览
+# （`web/src/pages/Overview.tsx:97,225`）直接拿它当除数 ⇒ 「完成 -60%」；
+# `{"goal": 2**63}` 更让 sqlite3 抛 `OverflowError`，整条请求变成 500。
+# `null` 是「未设目标」（#31），仍然合法。形状与 `papers.py` 的 `year`/`progress` 一致：
+# **400 + 一句中文**，不用 pydantic 的 422 —— 前端 `api.ts:34` 只把 `detail` 当字符串用。
+GOAL_MIN = 1
+GOAL_MAX = 2**63 - 1        # sqlite3 INTEGER 的上限；再大就 OverflowError
+
+
+def _check_goal(goal: int | None) -> None:
+    if goal is None:
+        return
+    if goal < GOAL_MIN:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "目标篇数须至少 1 篇")
+    if goal > GOAL_MAX:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "目标篇数过大")
+
 
 class PlanIn(BaseModel):
     name: PlanName
@@ -71,6 +90,7 @@ def list_plans(conn: sqlite3.Connection = Depends(get_conn),
 @router.post("", status_code=201)
 def create_plan(body: PlanIn, conn: sqlite3.Connection = Depends(get_conn),
                 user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    _check_goal(body.goal)
     with tx(conn):
         cur = conn.execute(
             "INSERT INTO plans (user_id, name, goal, description, created_at, updated_at) VALUES (?,?,?,?,?,?)",
@@ -104,6 +124,7 @@ def patch_plan(plan_id: int, body: PlanPatch, conn: sqlite3.Connection = Depends
         sets.append("name=?")
         args.append(body.name)
     if "goal" in provided:                    # null = 清空目标篇数（列可空）
+        _check_goal(body.goal)
         sets.append("goal=?")
         args.append(body.goal)
     if "description" in provided:

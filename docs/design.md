@@ -245,6 +245,12 @@ POST /api/auth/logout
 GET/POST        /api/plans
 GET/PATCH/DELETE /api/plans/{id}
 GET/PATCH       /api/plans/{id}/settings     # 术语表（⑫）
+# ⚠️ 目标篇数 `goal`：`null` 是「未设目标」（可清空，#31）；有值须 ≥1 且装得进 sqlite
+#    INTEGER（1…9223372036854775807，`plans.py::_check_goal`，创建与修改共用），越界回
+#    400 + 一句中文。原先这个界只在浏览器里（`Plans.tsx:213` 的 `min={1}`）：实测
+#    `{"goal": -5}` / `{"goal": 0}` 都 201/200 原样落库、总览拿它当除数显示「完成 -60%」，
+#    `{"goal": 2**63}` 直接把请求打成 500（sqlite3 `OverflowError`，且输入框无上界、
+#    前端发得出去）。
 
 # 文献
 POST   /api/plans/{id}/papers/upload         multipart（多文件）
